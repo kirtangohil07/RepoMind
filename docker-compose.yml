@@ -1,0 +1,152 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-repomind}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-repomind_secret}
+      POSTGRES_DB: ${POSTGRES_DB:-repomind}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-repomind}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+    volumes:
+      - redis_data:/data
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: api/Dockerfile
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-repomind}:${POSTGRES_PASSWORD:-repomind_secret}@postgres:5432/${POSTGRES_DB:-repomind}
+      REDIS_URL: redis://redis:6379/0
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - repo_cache:/app/cache
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  indexer:
+    build:
+      context: .
+      dockerfile: worker/Dockerfile
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-repomind}:${POSTGRES_PASSWORD:-repomind_secret}@postgres:5432/${POSTGRES_DB:-repomind}
+      REDIS_URL: redis://redis:6379/0
+      WORKER_TYPE: indexer
+      INDEXER_CONCURRENCY: ${INDEXER_CONCURRENCY:-2}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    volumes:
+      - repo_cache:/app/cache
+    deploy:
+      replicas: 1
+
+  reviewer:
+    build:
+      context: .
+      dockerfile: reviewer/Dockerfile
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-repomind}:${POSTGRES_PASSWORD:-repomind_secret}@postgres:5432/${POSTGRES_DB:-repomind}
+      REDIS_URL: redis://redis:6379/0
+      WORKER_TYPE: reviewer
+      REVIEWER_CONCURRENCY: ${REVIEWER_CONCURRENCY:-1}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    volumes:
+      - repo_cache:/app/cache
+    deploy:
+      replicas: 1
+
+  web:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+    ports:
+      - "3000:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+
+  # Optional local chat model (no API key). Start with:  docker compose --profile local-llm up -d
+  # and set LLM_PROVIDER=local, LOCAL_LLM_BASE_URL=http://ollama:11434/v1 in .env.
+  ollama:
+    image: ollama/ollama:0.12.6
+    profiles: ["local-llm"]
+    environment:
+      # Default is 4096 tokens; RepoMind prompts are larger, and truncation would drop the grounding rules.
+      OLLAMA_CONTEXT_LENGTH: "6144"
+      OLLAMA_KEEP_ALIVE: "10m"
+      OLLAMA_NUM_PARALLEL: "1"
+    # Hard cap so the model can never starve the rest of the stack (or Docker itself) of memory.
+    mem_limit: 2800m
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_models:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # Downloads the chat model once (LLM_MODEL, default qwen2.5-coder:3b), then exits.
+  ollama-pull:
+    image: ollama/ollama:0.12.6
+    profiles: ["local-llm"]
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    entrypoint: ["sh", "-c", "ollama pull \"$${LLM_MODEL:-qwen2.5-coder:3b}\""]
+    env_file: .env
+
+volumes:
+  postgres_data:
+  redis_data:
+  repo_cache:
+  ollama_models:
