@@ -28,8 +28,6 @@ services:
         generateValue: true
       - key: GOOGLE_CLIENT_ID
         value: 998825682092-59cges1vqsucvri7c7u22vqfok45d3ms.apps.googleusercontent.com
-      - key: ALLOWED_EMAILS        # optional: comma-separated Google accounts allowed to sign in
-        value: ""
       - key: LLM_PROVIDER
         value: gemini
       - key: LLM_MODEL
