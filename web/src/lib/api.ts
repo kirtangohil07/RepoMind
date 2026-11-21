@@ -4,7 +4,8 @@ import type {
 } from './types';
 import { readSse } from './sse';
 
-export const API_URL = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000').replace(/\/+$/, '');
+// Empty string = same origin (the deployed site proxies /api/* to the backend; see next.config.js).
+export const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8000').replace(/\/+$/, '');
 
 /** Error with the API's stable machine code and a user-facing message. */
 export class ApiError extends Error {

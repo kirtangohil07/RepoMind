@@ -1,0 +1,74 @@
+# Render Blueprint for the RepoMind backend (free tier).
+# Render dashboard -> New -> Blueprint -> pick this repository. You will be asked for the values marked
+# "sync: false" (your Neon DATABASE_URL and GEMINI_API_KEY); everything else is filled in from here.
+# The website itself is deployed separately on Vercel (Root Directory: web, env BACKEND_URL=<this service's URL>).
+services:
+  - type: web
+    name: repomind-api
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./deploy/render/Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: DATABASE_URL          # Neon connection string (postgresql://...sslmode=require)
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: repomind-redis
+          property: connectionString
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: GITHUB_WEBHOOK_SECRET
+        generateValue: true
+      - key: GOOGLE_CLIENT_ID
+        value: 998825682092-59cges1vqsucvri7c7u22vqfok45d3ms.apps.googleusercontent.com
+      - key: ALLOWED_EMAILS        # optional: comma-separated Google accounts allowed to sign in
+        value: ""
+      - key: LLM_PROVIDER
+        value: gemini
+      - key: LLM_MODEL
+        value: gemini-3.5-flash-lite
+      - key: LLM_FALLBACK_MODELS
+        value: gemini-3.8-flash,gemini-3.6-flash
+      - key: EMBEDDING_PROVIDER
+        value: hash
+      - key: EMBEDDING_DIM
+        value: "384"
+      # Small instance (512 MB): one job at a time and conservative repository limits.
+      - key: INDEXER_CONCURRENCY
+        value: "1"
+      - key: REVIEWER_CONCURRENCY
+        value: "1"
+      - key: INDEX_FILE_CONCURRENCY
+        value: "2"
+      - key: EMBED_CONCURRENCY
+        value: "1"
+      - key: MAX_REPO_SIZE_MB
+        value: "100"
+      - key: MAX_EXTRACTED_MB
+        value: "300"
+      - key: MAX_FILES
+        value: "3000"
+      - key: RATE_LIMIT_ENABLED
+        value: "true"
+      - key: TRUST_PROXY_HEADERS
+        value: "true"
+      - key: REDACT_SECRETS
+        value: "true"
+      - key: ENABLE_DEMO_WEBHOOK
+        value: "false"
+      - key: CORS_ORIGINS          # only used for direct browser calls; the Vercel site proxies /api
+        value: https://repomind.vercel.app
+
+  - type: keyvalue
+    name: repomind-redis
+    plan: free
+    region: singapore
+    maxmemoryPolicy: noeviction
+    ipAllowList: []   # reachable only from Render services

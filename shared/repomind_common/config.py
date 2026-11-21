@@ -13,6 +13,29 @@ def _int(name: str, default: int) -> int:
         return default
 
 
+
+def normalize_database_url(url: str) -> str:
+    """Accept the URLs hosted Postgres providers hand out (``postgres://...?sslmode=require``)
+    and turn them into what SQLAlchemy's asyncpg driver expects."""
+    from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+    url = (url or "").strip()
+    for prefix in ("postgres://", "postgresql://"):
+        if url.startswith(prefix):
+            url = "postgresql+asyncpg://" + url[len(prefix):]
+            break
+    parts = urlsplit(url)
+    if not parts.query:
+        return url
+    params = []
+    for key, value in parse_qsl(parts.query, keep_blank_values=True):
+        if key == "sslmode":  # asyncpg calls it "ssl"
+            params.append(("ssl", value))
+        elif key in ("channel_binding", "options"):  # libpq-only options asyncpg rejects
+            continue
+        else:
+            params.append((key, value))
+    return urlunsplit(parts._replace(query=urlencode(params)))
+
 def _bool(name: str, default: bool) -> bool:
     return os.getenv(name, str(default)).strip().lower() in ("1", "true", "yes", "on")
 
@@ -26,10 +49,10 @@ class Settings:
 
     def __init__(self) -> None:
         # --- Infrastructure ---
-        self.database_url = os.getenv(
+        self.database_url = normalize_database_url(os.getenv(
             "DATABASE_URL",
             "postgresql+asyncpg://repomind:repomind_secret@localhost:5432/repomind",
-        )
+        ))
         self.redis_url = os.getenv("REDIS_URL", "redis://localhost:6379/0")
         self.cache_dir = os.getenv("CACHE_DIR", "/app/cache")
         self.cors_origins = _list("CORS_ORIGINS") or ["http://localhost:3000"]
