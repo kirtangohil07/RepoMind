@@ -64,7 +64,7 @@ services:
       - key: ENABLE_DEMO_WEBHOOK
         value: "false"
       - key: CORS_ORIGINS          # only used for direct browser calls; the Vercel site proxies /api
-        value: https://repomind.vercel.app
+        value: https://repomind-seven.vercel.app
 
   - type: keyvalue
     name: repomind-redis

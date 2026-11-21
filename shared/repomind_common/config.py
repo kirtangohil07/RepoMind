@@ -19,6 +19,9 @@ def normalize_database_url(url: str) -> str:
     and turn them into what SQLAlchemy's asyncpg driver expects."""
     from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
     url = (url or "").strip()
+    if url.lower().startswith("psql "):  # pasted the psql command instead of the URL
+        url = url[5:].strip()
+    url = url.strip("'\"").strip()
     for prefix in ("postgres://", "postgresql://"):
         if url.startswith(prefix):
             url = "postgresql+asyncpg://" + url[len(prefix):]

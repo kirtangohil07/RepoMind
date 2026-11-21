@@ -195,7 +195,9 @@ async def run_with_retry(engine, *, attempts: int = 8, delay: float = 2.0, **kw)
             raise
         except Exception as exc:  # connection refused while Postgres boots
             last = exc
-            logger.warning("Database not ready (%s); retry %d/%d", type(exc).__name__, i + 1, attempts)
+            url = getattr(engine, "url", None)  # host/db only: never log the password
+            logger.warning("Database not ready (%s) at host=%r db=%r; retry %d/%d", type(exc).__name__,
+                           getattr(url, "host", None), getattr(url, "database", None), i + 1, attempts)
             await asyncio.sleep(delay * (i + 1) ** 0.5)
     raise MigrationError(f"Database unavailable after {attempts} attempts: {last}")
 
