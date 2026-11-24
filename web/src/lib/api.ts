@@ -48,6 +48,69 @@ async function toApiError(res: Response): Promise<ApiError> {
   return new ApiError(res.status, 'http_error', detail || `The server responded with an error (${res.status}).`);
 }
 
+/*
+ * Cold starts: a free-tier host (Render) puts the backend to sleep when idle and answers with its own HTML
+ * 502/503 page for the ~1-2 minutes it takes to wake. Such a response never reached the app, so retrying is
+ * safe for any method. The app's own 503s are JSON and are not retried.
+ */
+const WAKE_STATUSES = new Set([502, 503]);
+// ~2.5 minutes in total: Render free instances were measured taking 1.5-2 minutes to wake.
+const WAKE_DELAYS_MS = [2000, 3000, 5000, 5000, 8000, 8000, ...Array<number>(12).fill(10000)];
+let wakeDelays = WAKE_DELAYS_MS;
+/** Test hook: shorten (or disable with []) the cold-start retry schedule. */
+export function setWakeDelays(d: number[] | null): void {
+  wakeDelays = d ?? WAKE_DELAYS_MS;
+}
+
+let waitingCount = 0;
+function setWaking(delta: 1 | -1): void {
+  const before = waitingCount;
+  waitingCount = Math.max(0, waitingCount + delta);
+  if (typeof window !== 'undefined' && (before === 0) !== (waitingCount === 0)) {
+    window.dispatchEvent(new CustomEvent('repomind:waking', { detail: waitingCount > 0 }));
+  }
+}
+
+function isColdStart(res: Response): boolean {
+  if (!WAKE_STATUSES.has(res.status)) return false;
+  return !(res.headers.get('content-type') || '').includes('application/json');
+}
+
+function sleep(ms: number, signal?: AbortSignal | null): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new DOMException('Aborted', 'AbortError'));
+    const t = setTimeout(resolve, ms);
+    signal?.addEventListener('abort', () => { clearTimeout(t); reject(new DOMException('Aborted', 'AbortError')); }, { once: true });
+  });
+}
+
+/** fetch() that waits out a sleeping backend instead of failing on the host's 502/503 page. */
+async function fetchWaking(input: string, init: RequestInit): Promise<Response> {
+  let res = await fetchImpl(input, init);
+  if (!isColdStart(res)) return res;
+  setWaking(1);
+  try {
+    for (const delay of wakeDelays) {
+      await sleep(delay, init.signal);
+      try {
+        res = await fetchImpl(input, init);
+      } catch (e) {
+        if ((e as Error)?.name === 'AbortError') throw e;
+        continue; // connection reset while the instance restarts: keep waiting
+      }
+      if (!isColdStart(res)) return res;
+    }
+    return res;
+  } finally {
+    setWaking(-1);
+  }
+}
+
+/** Fire-and-forget request that starts waking a sleeping backend before the user needs it. */
+export function wakeBackend(): void {
+  fetchWaking(`${API_URL}/health`, { cache: 'no-store' }).catch(() => undefined);
+}
+
 const NETWORK_ERROR = () =>
   new ApiError(0, 'network_error', 'Cannot reach the RepoMind API. Check that the backend is running and try again.');
 
@@ -67,7 +130,7 @@ export async function request<T>(
 ): Promise<T> {
   let res: Response;
   try {
-    res = await fetchImpl(url(path, opts.query), {
+    res = await fetchWaking(url(path, opts.query), {
       method: opts.method ?? 'GET',
       headers: opts.body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
       body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
@@ -148,7 +211,7 @@ export async function streamChat(
 ): Promise<void> {
   let res: Response;
   try {
-    res = await fetchImpl(url(`${R}/${repoId}/chat`), {
+    res = await fetchWaking(url(`${R}/${repoId}/chat`), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
       body: JSON.stringify({ ...body, stream: true }),

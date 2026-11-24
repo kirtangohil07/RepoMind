@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createSseParser, readSse, type SseMessage } from '../../src/lib/sse';
-import { ApiError, api, encodePath, request, setFetch, streamChat } from '../../src/lib/api';
+import { ApiError, api, encodePath, request, setFetch, setWakeDelays, streamChat } from '../../src/lib/api';
 import type { ChatEvent } from '../../src/lib/types';
 
 const STREAM =
@@ -59,13 +59,50 @@ test('request: typed API errors, legacy detail, validation lists, non-JSON, netw
   await assert.rejects(request('/x'), (e: ApiError) => e.code === 'http_error' && e.message === 'Not found');
   setFetch(async () => json({ detail: [{ loc: ['body', 'url'], msg: 'too short' }] }, 422));
   await assert.rejects(request('/x'), (e: ApiError) => e.code === 'validation_failed');
+  setWakeDelays([]); // no cold-start waiting: a gateway page surfaces as an error right away
   setFetch(async () => new Response('<html>Bad gateway</html>', { status: 502 }));
   await assert.rejects(request('/x'), (e: ApiError) => e.status === 502 && /error \(502\)/.test(e.message));
+  setWakeDelays(null);
   setFetch(async () => { throw new TypeError('fetch failed'); });
   await assert.rejects(request('/x'), (e: ApiError) => e.code === 'network_error' && e.status === 0);
   setFetch(async () => { const e = new Error('aborted'); e.name = 'AbortError'; throw e; });
   await assert.rejects(request('/x'), (e: Error) => e.name === 'AbortError');
   setFetch(null);
+});
+
+test('request waits out a sleeping backend (host 502/503 pages), but not the API\'s own JSON 503', async () => {
+  const waking: boolean[] = [];
+  const g = globalThis as any;
+  const prevWindow = g.window;
+  g.window = { dispatchEvent: (e: CustomEvent) => { if (e.type === 'repomind:waking') waking.push(e.detail); return true; } };
+  try {
+    setWakeDelays([1, 1, 1, 1]);
+    let calls = 0;
+    setFetch(async (_u, init) => {
+      calls++;
+      if (calls === 2) throw new TypeError('connection reset'); // instance restarting
+      if (calls < 4) return new Response('<html>Service waking up</html>', { status: calls === 1 ? 502 : 503 });
+      return json({ ok: true, method: init?.method });
+    });
+    assert.deepEqual(await request('/api/repositories', { method: 'POST', body: { url: 'x' } }), { ok: true, method: 'POST' });
+    assert.equal(calls, 4);
+    assert.deepEqual(waking, [true, false]);
+
+    calls = 0;
+    setFetch(async () => { calls++; return json({ error: { code: 'provider_unavailable', message: 'LLM down' } }, 503); });
+    await assert.rejects(request('/x'), (e: ApiError) => e.code === 'provider_unavailable' && e.status === 503);
+    assert.equal(calls, 1);
+
+    calls = 0;
+    setFetch(async () => { calls++; return new Response('<html>Bad gateway</html>', { status: 502 }); });
+    await assert.rejects(request('/x'), (e: ApiError) => e.status === 502);
+    assert.equal(calls, 5); // first try + 4 retries, then the error is shown
+    assert.deepEqual(waking, [true, false, true, false]);
+  } finally {
+    setWakeDelays(null);
+    setFetch(null);
+    g.window = prevWindow;
+  }
 });
 
 test('request builds URLs, skips empty query values and sends JSON bodies', async () => {
