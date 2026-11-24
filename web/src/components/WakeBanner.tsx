@@ -36,7 +36,7 @@ export default function WakeBanner() {
         borderTopColor: 'transparent', animation: 'repomind-spin 0.8s linear infinite',
       }} />
       <span>
-        Waking up the server{seconds > 0 ? ` (${seconds}s)` : ''}. It sleeps when idle and takes up to 2 minutes to start;
+        Waking up the server{seconds > 0 ? ` (${seconds}s)` : ''}. It sleeps when idle and takes 2-3 minutes to start;
         your request will continue automatically.
       </span>
       <style>{'@keyframes repomind-spin{to{transform:rotate(360deg)}}'}</style>

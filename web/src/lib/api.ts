@@ -54,8 +54,8 @@ async function toApiError(res: Response): Promise<ApiError> {
  * safe for any method. The app's own 503s are JSON and are not retried.
  */
 const WAKE_STATUSES = new Set([502, 503]);
-// ~2.5 minutes in total: Render free instances were measured taking 1.5-2 minutes to wake.
-const WAKE_DELAYS_MS = [2000, 3000, 5000, 5000, 8000, 8000, ...Array<number>(12).fill(10000)];
+// ~4 minutes in total: Render free instances were measured taking up to ~2.5 minutes to wake.
+const WAKE_DELAYS_MS = [2000, 3000, 5000, 5000, 8000, 8000, ...Array<number>(20).fill(10000)];
 let wakeDelays = WAKE_DELAYS_MS;
 /** Test hook: shorten (or disable with []) the cold-start retry schedule. */
 export function setWakeDelays(d: number[] | null): void {
