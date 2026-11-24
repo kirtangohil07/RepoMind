@@ -84,10 +84,24 @@ function sleep(ms: number, signal?: AbortSignal | null): Promise<void> {
   });
 }
 
+/*
+ * Behind the Vercel proxy, forwarded requests were seen to leave Render asleep for minutes, while a request
+ * straight from the browser woke it in ~30 s. So when deployed behind a proxy, also ping the backend's own
+ * address directly. no-cors: the response is opaque and unused; only the request matters.
+ */
+const WAKE_URL = (process.env.NEXT_PUBLIC_WAKE_URL || '').replace(/\/+$/, '');
+let lastDirectPing = 0;
+function pingBackendDirectly(): void {
+  if (!WAKE_URL || typeof window === 'undefined' || Date.now() - lastDirectPing < 20000) return;
+  lastDirectPing = Date.now();
+  fetch(`${WAKE_URL}/health`, { mode: 'no-cors', cache: 'no-store', credentials: 'omit' }).catch(() => undefined);
+}
+
 /** fetch() that waits out a sleeping backend instead of failing on the host's 502/503 page. */
 async function fetchWaking(input: string, init: RequestInit): Promise<Response> {
   let res = await fetchImpl(input, init);
   if (!isColdStart(res)) return res;
+  pingBackendDirectly();
   setWaking(1);
   try {
     for (const delay of wakeDelays) {
@@ -99,6 +113,7 @@ async function fetchWaking(input: string, init: RequestInit): Promise<Response> 
         continue; // connection reset while the instance restarts: keep waiting
       }
       if (!isColdStart(res)) return res;
+      pingBackendDirectly(); // throttled: repeats every 20 s at most while still asleep
     }
     return res;
   } finally {
@@ -108,6 +123,7 @@ async function fetchWaking(input: string, init: RequestInit): Promise<Response> 
 
 /** Fire-and-forget request that starts waking a sleeping backend before the user needs it. */
 export function wakeBackend(): void {
+  pingBackendDirectly();
   fetchWaking(`${API_URL}/health`, { cache: 'no-store' }).catch(() => undefined);
 }
 

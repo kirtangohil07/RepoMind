@@ -6,7 +6,9 @@ const backend = (process.env.BACKEND_URL || '').replace(/\/+$/, '');
 
 const nextConfig = {
   output: process.env.VERCEL ? undefined : 'standalone',
-  env: backend ? { NEXT_PUBLIC_API_URL: '' } : {},
+  // NEXT_PUBLIC_WAKE_URL: the backend's own address, pinged straight from the browser to wake a sleeping
+  // free-tier instance (requests forwarded by the proxy were observed not to wake Render reliably).
+  env: backend ? { NEXT_PUBLIC_API_URL: '', NEXT_PUBLIC_WAKE_URL: backend } : {},
   async rewrites() {
     if (!backend) return [];
     return [
