@@ -86,5 +86,57 @@ class AiOutputTests(unittest.TestCase):
         self.assertEqual([i["severity"] for i in sort_findings(items)], ["critical", "medium", "low"])
 
 
+class GitHubCacheTests(unittest.IsolatedAsyncioTestCase):
+    """GitHub responses are cached, and a stale copy is served when GitHub refuses (rate limit)."""
+
+    def setUp(self):
+        import httpx
+        from repomind_common.services import change_review as cr
+        self.cr = cr
+        cr._CACHE.clear()
+        self.calls = []
+        self.limited = False
+
+        def handler(request):
+            self.calls.append(request.url.path)
+            if self.limited:
+                return httpx.Response(403, headers={"x-ratelimit-remaining": "0", "x-ratelimit-reset": "9999999999"})
+            if request.url.path.endswith("/commits"):
+                return httpx.Response(200, json=[{"sha": "a" * 40, "html_url": "u", "author": {"login": "dev"},
+                                                  "commit": {"message": "Fix bug\n\nbody", "author": {"date": "d"}}}])
+            return httpx.Response(200, json=[])
+
+        transport = httpx.MockTransport(handler)
+        self._orig_client = cr._client
+        cr._client = lambda: httpx.AsyncClient(transport=transport)
+
+    def tearDown(self):
+        self.cr._client = self._orig_client
+        self.cr._CACHE.clear()
+
+    async def test_second_call_uses_cache(self):
+        first = await self.cr.list_changes("owner/repo")
+        second = await self.cr.list_changes("Owner/Repo")  # case-insensitive key
+        self.assertEqual(first, second)
+        self.assertEqual(first["commits"][0]["title"], "Fix bug")
+        self.assertEqual(len(self.calls), 2)  # commits + pulls, once
+
+    async def test_stale_copy_served_when_rate_limited(self):
+        await self.cr.list_changes("owner/repo")
+        for key, (ts, val) in list(self.cr._CACHE.items()):  # expire the entry, but keep it as stale
+            self.cr._CACHE[key] = (ts - self.cr.LIST_TTL_S - 1, val)
+        self.limited = True
+        again = await self.cr.list_changes("owner/repo")
+        self.assertEqual(again["commits"][0]["sha"], "a" * 40)
+
+    async def test_rate_limit_without_cache_explains_the_fix(self):
+        from repomind_common.errors import GitHubRateLimited
+        self.limited = True
+        with self.assertRaises(GitHubRateLimited) as ctx:
+            await self.cr.list_changes("owner/repo")
+        self.assertIn("GITHUB_TOKEN", ctx.exception.message)
+        self.assertNotIn(".env", ctx.exception.message)
+
+
 if __name__ == "__main__":
     unittest.main()

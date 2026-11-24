@@ -207,6 +207,57 @@ def _gh_headers(accept: str = "application/vnd.github+json") -> dict:
     return h
 
 
+def _rate_limit_message(reset: str | None) -> str:
+    wait = ""
+    try:
+        minutes = max(1, round((int(reset) - time.time()) / 60))
+        wait = f" It resets in about {minutes} minute{'s' if minutes != 1 else ''}."
+    except (TypeError, ValueError):
+        pass
+    if get_settings().github_token:
+        return "GitHub's API rate limit for the configured GITHUB_TOKEN was reached." + wait
+    return ("GitHub's rate limit for anonymous requests (60 an hour, shared by every app on this server's IP "
+            "address) was reached. Set GITHUB_TOKEN in the server's environment to get your own 5,000 an hour." + wait)
+
+
+# Small in-process cache. Commit and PR diffs are immutable per ref; change lists go stale slowly. When GitHub
+# refuses (rate limit, outage) a stale entry is served instead of an error.
+_CACHE: dict[tuple, tuple[float, object]] = {}
+_CACHE_MAX = 200
+LIST_TTL_S = 300
+CHANGE_TTL_S = 3600
+STALE_MAX_S = 86400
+
+
+def _cache_get(key: tuple, ttl: float):
+    hit = _CACHE.get(key)
+    if hit and time.time() - hit[0] < ttl:
+        return hit[1]
+    return None
+
+
+def _cache_put(key: tuple, value) -> None:
+    if len(_CACHE) >= _CACHE_MAX:  # drop the oldest entry
+        _CACHE.pop(min(_CACHE, key=lambda k: _CACHE[k][0]), None)
+    _CACHE[key] = (time.time(), value)
+
+
+async def _cached(key: tuple, ttl: float, load):
+    fresh = _cache_get(key, ttl)
+    if fresh is not None:
+        return fresh
+    try:
+        value = await load()
+    except (GitHubRateLimited, NetworkError):
+        stale = _cache_get(key, STALE_MAX_S)
+        if stale is not None:
+            logger.warning("GitHub unavailable; serving cached %s", key[0])
+            return stale
+        raise
+    _cache_put(key, value)
+    return value
+
+
 async def _gh_get(client, path: str, *, accept: str = "application/vnd.github+json", params: dict | None = None):
     try:
         resp = await client.get(f"{GITHUB_API}{path}", headers=_gh_headers(accept), params=params)
@@ -215,8 +266,8 @@ async def _gh_get(client, path: str, *, accept: str = "application/vnd.github+js
     if resp.status_code == 404:
         raise ChangeNotFound()
     if resp.status_code in (403, 429) and resp.headers.get("x-ratelimit-remaining") == "0":
-        raise GitHubRateLimited("GitHub's rate limit for anonymous requests was reached. Add GITHUB_TOKEN to .env "
-                                "or try again later.", details={"reset": resp.headers.get("x-ratelimit-reset")})
+        raise GitHubRateLimited(_rate_limit_message(resp.headers.get("x-ratelimit-reset")),
+                                details={"reset": resp.headers.get("x-ratelimit-reset")})
     if resp.status_code >= 400:
         raise NetworkError(f"GitHub returned HTTP {resp.status_code}.")
     return resp
@@ -231,6 +282,10 @@ async def list_changes(full_name: str, *, limit: int = 15) -> dict:
     """Recent commits on the default branch and recent pull requests."""
     if not _FULL_NAME.match(full_name or ""):
         raise ValidationFailed("Invalid repository name.")
+    return await _cached(("changes", full_name.lower(), limit), LIST_TTL_S, lambda: _load_changes(full_name, limit))
+
+
+async def _load_changes(full_name: str, limit: int) -> dict:
     async with _client() as client:
         commits = (await _gh_get(client, f"/repos/{full_name}/commits", params={"per_page": limit})).json()
         pulls = (await _gh_get(client, f"/repos/{full_name}/pulls",
@@ -253,6 +308,14 @@ async def fetch_change(full_name: str, kind: str, ref: str) -> dict:
     """-> {title, url, head_sha, base_sha, number, diff}"""
     if not _FULL_NAME.match(full_name or ""):
         raise ValidationFailed("Invalid repository name.")
+    if kind == "commit" and not _SHA.match(ref or ""):
+        raise ValidationFailed("A commit SHA (7-40 hex characters) is required.")
+    # A PR's head can move, so PRs use the shorter list TTL; a commit SHA never changes.
+    ttl = CHANGE_TTL_S if kind == "commit" else LIST_TTL_S
+    return await _cached(("change", full_name.lower(), kind, str(ref)), ttl, lambda: _load_change(full_name, kind, ref))
+
+
+async def _load_change(full_name: str, kind: str, ref: str) -> dict:
     async with _client() as client:
         if kind == "commit":
             if not _SHA.match(ref or ""):
