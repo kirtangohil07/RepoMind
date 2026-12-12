@@ -1,238 +1,67 @@
 # RepoMind
 
-**AI Codebase Intelligence & PR Review Platform** — a GitHub-native developer platform that understands source code, answers architecture questions, reviews pull requests, and generates living engineering documentation.
+[![CI](https://github.com/kirtangohil07/RepoMind/actions/workflows/ci.yml/badge.svg)](https://github.com/kirtangohil07/RepoMind/actions/workflows/ci.yml)
 
-Runs entirely on **Docker Compose** with **Redis** as the event bus (no Kubernetes required).
+Ask questions about a GitHub repository and get answers that cite the code, and review its commits and pull requests.
+
+**Live demo:** https://repomind-seven.vercel.app (free tier: the backend sleeps when idle and takes a while to wake)
+
+## Features
+
+- **Indexing:** downloads a public repository, splits it into symbol-aware chunks, embeds them, and builds a
+  dependency graph. Re-indexing reuses unchanged work.
+- **Chat:** hybrid retrieval (vector, full-text and file/symbol match), streamed answers with citations.
+- **Code review:** rule-based checks plus an AI review of a real commit or pull request.
+- **GitHub webhooks:** re-index on push, review on pull request, draft changelog and ADR on default-branch push or release.
+- **Accounts (optional):** Google sign-in, with each user's repository list and conversations kept separate.
 
 ## Architecture
 
-```
-GitHub Webhooks / Dashboard
-        │
-        ▼
-   FastAPI (api:8000)
-        │
-        ▼
-   Redis Queues ──────┬──────────────┐
-        │             │              │
-        ▼             ▼              ▼
-   Indexer Worker  Reviewer Worker  Docs Generator
-        │             │              │
-        └─────────────┴──────────────┘
-                      │
-                      ▼
-            PostgreSQL + pgvector
-                      │
-                      ▼
-               AI Model Gateway
-            (OpenAI / Gemini / Mock)
+```mermaid
+flowchart LR
+    W[Next.js web] --> A[FastAPI]
+    G[GitHub webhooks] --> A
+    A --> P[(PostgreSQL + pgvector)]
+    A --> R[(Redis)]
+    R --> I[Indexer and reviewer workers]
+    I --> P
 ```
 
-| Service    | Port | Role                                      |
-|------------|------|-------------------------------------------|
-| `web`      | 3000 | Next.js dashboard                         |
-| `api`      | 8000 | FastAPI webhooks + REST API               |
-| `postgres` | 5432 | pgvector database                         |
-| `redis`    | 6379 | Job queue + idempotency keys              |
-| `indexer`  | —    | AST parsing, embeddings, dependency graph   |
-| `reviewer` | —    | PR review with bounded concurrency        |
+Design decisions, delivery guarantees and known limitations: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
-## Prerequisites
-
-- [Docker Desktop](https://www.docker.com/products/docker-desktop/) (Windows/Mac) or Docker Engine + Compose (Linux)
-- 4 GB+ RAM available for containers
-- *(Optional)* OpenAI or Gemini API key for real AI responses
-
-## Quick Start
+## Run it
 
 ```bash
-# 1. Clone / enter the project
-cd RepoMind
-
-# 2. Create environment file
 cp .env.example .env
-
-# 3. Start all services
 docker compose up --build -d
-
-# 4. Wait ~30s for health checks, then open:
-#    Dashboard:  http://localhost:3000
-#    API docs:   http://localhost:8000/docs
-#    Health:     http://localhost:8000/health
 ```
 
-## What You Need
+Open http://localhost:3000. The defaults need no API keys. Providers, sign-in and a no-Docker demo mode are described
+in [RUNNING.md](RUNNING.md). The HTTP API is described in [docs/API.md](docs/API.md) and at http://localhost:8000/docs.
 
-### Required (handled by Docker)
+To receive webhooks, set `GITHUB_WEBHOOK_SECRET` to your own random value and point a GitHub webhook at
+`https://your-host/webhooks/github` with the same secret. The placeholder value is rejected.
 
-| Component        | Image / Build        | Purpose                          |
-|------------------|----------------------|----------------------------------|
-| PostgreSQL 16    | `pgvector/pgvector`  | Symbols, embeddings, reviews     |
-| Redis 7          | `redis:7-alpine`     | Job queues, dedup, DLQ           |
-| FastAPI          | `api/Dockerfile`     | Webhooks + REST API              |
-| Indexer Worker   | `worker/Dockerfile`  | Tree-sitter AST + embeddings     |
-| Reviewer Worker  | `reviewer/Dockerfile`| PR review + static analysis      |
-| Next.js          | `web/Dockerfile`     | Dashboard UI                     |
-
-### Optional (for production GitHub integration)
-
-| Variable               | Description                              |
-|------------------------|------------------------------------------|
-| `GITHUB_APP_ID`        | GitHub App ID                            |
-| `GITHUB_APP_PRIVATE_KEY` | PEM private key for app auth           |
-| `GITHUB_WEBHOOK_SECRET`| Webhook HMAC secret                      |
-| `OPENAI_API_KEY`       | For real embeddings + LLM (set `AI_PROVIDER=openai`) |
-| `GEMINI_API_KEY`       | Alternative AI provider                  |
-
-Without GitHub credentials, the platform runs in **demo mode** with a seeded sample codebase and mock AI responses.
-
-## Usage Flow
-
-### 1. Import a Repository
-
-Open http://localhost:3000/repos and either:
-
-- **Clone from GitHub** — paste a public repo URL (e.g. `https://github.com/kirtangohil07/servd`) and click **Import & Index**
-- **Upload ZIP** — zip your project root (with `backend/`, `frontend/`, etc.) and upload it
-
-The indexer worker will:
-- Clone or extract the real repository files (not demo seed data)
-- Parse source files with Tree-sitter (Python, JS/TS, Go, Rust, etc.)
-- Extract symbols (functions, classes, interfaces)
-- Build dependency edges
-- Generate vector embeddings (384-dim mock or OpenAI 1536-dim)
-- Store everything in PostgreSQL + pgvector
-
-### 2. Ask Architecture Questions
-
-On the repo detail page, ask questions like:
-- *"How is the application structured?"*
-- *"What are the main entry points?"*
-
-RepoMind runs **graph + vector RAG**: vector similarity search → symbol graph traversal → LLM synthesis with source citations.
-
-### 3. Review Pull Requests
-
-**Via GitHub webhook** (configure App webhook URL to `http://your-host:8000/webhooks/github`):
-
-Events: `push`, `pull_request`, `release`
-
-**Via dashboard**: Reviews page → **Trigger Demo Review**
-
-Reviews combine:
-- Deterministic checks (hardcoded secrets, SQL injection patterns, bare except)
-- AI-powered findings (correctness, test gaps, breaking changes)
-
-### 4. Generated Documentation
-
-On push/release events, ADRs and changelogs are auto-generated as drafts. Approve via API:
+## Tests
 
 ```bash
-curl -X POST http://localhost:8000/api/docs/{doc_id}/approve \
-  -H "Content-Type: application/json" \
-  -d '{"approved_by": "engineer@company.com"}'
+pip install -r requirements-dev.txt
+cd shared && python -m unittest discover -s tests
+cd web && npm ci && npm test && npm run typecheck
 ```
 
-## API Endpoints
+The Postgres integration tests run when `TEST_DATABASE_URL` points at a pgvector database. CI runs all of the above.
 
-| Method | Path                          | Description                |
-|--------|-------------------------------|----------------------------|
-| GET    | `/health`                     | Liveness check             |
-| GET    | `/ready`                      | Readiness + queue depths   |
-| POST   | `/webhooks/github`            | GitHub webhook receiver    |
-| POST   | `/webhooks/github/demo`       | Simulate webhook locally   |
-| GET    | `/api/repos`                  | List repositories          |
-| POST   | `/api/repos`                  | Register repository        |
-| POST   | `/api/repos/import`           | Import from GitHub URL       |
-| POST   | `/api/repos/upload`           | Upload repository ZIP        |
-| GET    | `/api/repos/{id}/tree`        | Indexed folder tree          |
-| POST   | `/api/architecture/ask`       | Architecture Q&A           |
-| GET    | `/api/reviews/changes?repo_id=` | Recent commits and PRs from GitHub |
-| POST   | `/api/reviews`                | Review a commit or PR now  |
-| GET    | `/api/reviews`                | List past reviews          |
-
-Full OpenAPI spec: http://localhost:8000/docs
-
-## Demo Webhook (no GitHub needed)
-
-```bash
-curl -X POST http://localhost:8000/webhooks/github/demo \
-  -H "Content-Type: application/json" \
-  -d '{
-    "event_type": "push",
-    "repository": {
-      "id": 1,
-      "full_name": "demo/sample-app",
-      "default_branch": "main",
-      "clone_url": "https://github.com/demo/sample-app.git"
-    },
-    "ref": "refs/heads/main",
-    "after": "abc123"
-  }'
-```
-
-## Configuration
-
-Key settings in `.env`:
-
-```env
-AI_PROVIDER=mock          # mock | openai
-INDEXER_CONCURRENCY=2     # parallel indexing jobs
-REVIEWER_CONCURRENCY=1    # bounded PR review concurrency
-GITHUB_WEBHOOK_SECRET=... # webhook HMAC verification
-```
-
-## Scaling (without Kubernetes)
-
-To scale workers horizontally with Docker Compose:
-
-```bash
-docker compose up --build -d --scale indexer=3 --scale reviewer=2
-```
-
-Redis BRPOP ensures each job is consumed by exactly one worker. Queue depth is visible at `/ready`.
-
-## Development
-
-```bash
-# View logs
-docker compose logs -f api indexer reviewer
-
-# Restart a single service
-docker compose restart indexer
-
-# Tear down
-docker compose down
-
-# Full reset (including DB)
-docker compose down -v
-```
-
-## Project Structure
+## Layout
 
 ```
-RepoMind/
-├── docker-compose.yml      # All services orchestration
-├── .env.example            # Environment template
-├── db/init.sql             # PostgreSQL + pgvector schema
-├── shared/repomind_common/ # Shared: queue, AI gateway, AST parser
-├── api/                    # FastAPI webhook + REST service
-├── worker/                 # Indexer + docs generation worker
-├── reviewer/               # PR review worker
-└── web/                    # Next.js dashboard
+api/       FastAPI routes
+worker/    indexing and document drafts
+reviewer/  pull request reviews
+shared/    services, retrieval, queue, migrations and tests
+web/       Next.js app
 ```
-
-## Interview Talking Points
-
-- **Request flow**: Webhook → idempotent event log → Redis enqueue → worker → Postgres → dashboard
-- **Failure modes**: DLQ after 3 retries, dedup keys prevent replay duplicates
-- **Partition strategy**: Per-repository indexing, per-PR review idempotency keys
-- **Concurrency**: Reviewer bounded to 1 by default so large repos don't starve API
-- **Cache invalidation**: Content-hash based reindex on push events
-- **Security**: Webhook HMAC verification, no secrets in repo, least-privilege GitHub App scopes
-- **AI eval**: Mock gateway for CI; swap to OpenAI for precision/recall measurement
-- **Scaling bottleneck**: Embedding generation — mitigated by batching and worker scaling
 
 ## License
 
-MIT
+[MIT](LICENSE)

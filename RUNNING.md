@@ -50,7 +50,8 @@ stand-in; it is **not** a real LLM.
 ## Tests
 
 ```bash
-cd shared && python3 -m unittest discover -s tests          # backend: 245 tests, no services needed
-cd web && npm install && npm test && npm run typecheck      # frontend: 39 unit tests + TypeScript
-cd web && npx playwright install chromium && npm run test:e2e   # 31 real-browser tests (needs python3)
+pip install -r requirements-dev.txt                        # without it, the queue and HTTP tests are skipped
+cd shared && python3 -m unittest discover -s tests          # backend, no services needed
+cd web && npm install && npm test && npm run typecheck      # frontend unit tests + TypeScript
+cd web && npx playwright install chromium && npm run test:e2e   # real-browser tests (needs python3)
 ```

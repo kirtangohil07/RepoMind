@@ -123,7 +123,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
     async def test_applies_in_order_then_is_idempotent(self):
         db = FakeDB()
         applied = await run_migrations(db, embedding_dim=384)
-        self.assertEqual(applied, ["001_baseline", "002_repository_intelligence", "003_users"])
+        self.assertEqual(applied, ["001_baseline", "002_repository_intelligence", "003_users", "004_ownership"])
         self.assertTrue(any("vector(384)" in s for s in db.log))
         self.assertFalse(any("{{" in s for s in db.log))
         self.assertTrue(db.log[0].startswith("SELECT pg_advisory_xact_lock"))  # lock before anything else
