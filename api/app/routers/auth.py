@@ -57,11 +57,20 @@ async def me(request: Request):
     if auth_enabled() and not s:
         raise Unauthorized()
     async with async_session() as db:
+        # :uid is NULL when sign-in is disabled, which counts the whole (single-user) workspace.
         counts = (await db.execute(text("""
-            SELECT (SELECT count(*) FROM repositories) AS repositories,
-                   (SELECT count(*) FROM conversations) AS conversations,
-                   (SELECT count(*) FROM messages WHERE role = 'user') AS questions,
-                   (SELECT count(*) FROM pull_request_reviews) AS reviews"""))).mappings().one()
+            WITH mine AS (SELECT id FROM repositories r WHERE CAST(:uid AS uuid) IS NULL OR EXISTS (
+                              SELECT 1 FROM repository_members m
+                              WHERE m.repository_id = r.id AND m.user_id = CAST(:uid AS uuid))),
+                 chats AS (SELECT id FROM conversations
+                           WHERE CAST(:uid AS uuid) IS NULL OR user_id = CAST(:uid AS uuid))
+            SELECT (SELECT count(*) FROM mine) AS repositories,
+                   (SELECT count(*) FROM chats) AS conversations,
+                   (SELECT count(*) FROM messages WHERE role = 'user'
+                        AND conversation_id IN (SELECT id FROM chats)) AS questions,
+                   (SELECT count(*) FROM pull_request_reviews
+                        WHERE repository_id IN (SELECT id FROM mine)) AS reviews"""),
+            {"uid": s.get("uid") if s else None})).mappings().one()
         account = None
         if s:
             account = (await db.execute(text(

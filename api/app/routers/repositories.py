@@ -8,14 +8,14 @@ from __future__ import annotations
 
 from typing import Literal
 
-from fastapi import APIRouter, Query, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from app.deps import rate_limit, services
+from app.deps import current_user_id, rate_limit, require_repo_access, services
 from repomind_common.services.sse import sse_stream
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(require_repo_access)])
 
 
 # ----------------------------------------------------------------------------- request models
@@ -65,7 +65,8 @@ class RenameBody(BaseModel):
 async def create_repository(body: CreateRepositoryBody, request: Request, response: Response):
     """Validate the GitHub URL, confirm the repository exists, and (auto mode) start indexing."""
     await rate_limit(request, "create", 10)
-    out = await services(request).repos.create(body.url, mode=body.mode, force=body.force, settings=body.settings)
+    out = await services(request).repos.create(body.url, mode=body.mode, force=body.force, settings=body.settings,
+                                               user_id=current_user_id(request))
     response.status_code = 201 if out["created"] else 200
     return out
 
@@ -73,7 +74,7 @@ async def create_repository(body: CreateRepositoryBody, request: Request, respon
 @router.get("")
 async def list_repositories(request: Request):
     await rate_limit(request, "read", 300)
-    return {"repositories": await services(request).repos.list()}
+    return {"repositories": await services(request).repos.list(current_user_id(request))}
 
 
 @router.get("/{repo_id}")
@@ -85,7 +86,7 @@ async def get_repository(repo_id: str, request: Request):
 @router.delete("/{repo_id}")
 async def delete_repository(repo_id: str, request: Request):
     await rate_limit(request, "write", 30)
-    await services(request).repos.delete(repo_id)
+    await services(request).repos.delete(repo_id, user_id=current_user_id(request))
     return {"ok": True}
 
 
@@ -93,7 +94,8 @@ async def delete_repository(repo_id: str, request: Request):
 @router.post("/{repo_id}/index", status_code=202)
 async def start_index(repo_id: str, body: IndexBody, request: Request):
     await rate_limit(request, "index", 10)
-    return await services(request).repos.start_index(repo_id, force=body.force, settings=body.settings)
+    return await services(request).repos.start_index(repo_id, force=body.force, settings=body.settings,
+                                                  user_id=current_user_id(request))
 
 
 @router.get("/{repo_id}/index/status")
@@ -111,7 +113,7 @@ async def index_jobs(repo_id: str, request: Request, limit: int = Query(default=
 @router.post("/{repo_id}/index/cancel")
 async def cancel_index(repo_id: str, request: Request):
     await rate_limit(request, "write", 30)
-    return await services(request).repos.cancel(repo_id)
+    return await services(request).repos.cancel(repo_id, user_id=current_user_id(request))
 
 
 # manual mode ------------------------------------------------------------------
@@ -119,7 +121,7 @@ async def cancel_index(repo_id: str, request: Request):
 async def scan_repository(repo_id: str, body: ScanBody, request: Request):
     """Download + analyze + preview filtering/chunking for the given settings, without indexing."""
     await rate_limit(request, "index", 10)
-    return await services(request).repos.scan(repo_id, body.settings)
+    return await services(request).repos.scan(repo_id, body.settings, user_id=current_user_id(request))
 
 
 @router.get("/{repo_id}/preview")
@@ -170,7 +172,7 @@ async def chat(repo_id: str, body: ChatBody, request: Request):
     run = await services(request).chat.prepare(
         repo_id, body.message, conversation_id=body.conversation_id, file=body.file,
         selection=body.selection.model_dump(exclude_none=True) if body.selection else None,
-        regenerate_message_id=body.regenerate_message_id)
+        regenerate_message_id=body.regenerate_message_id, user_id=current_user_id(request))
     if not body.stream:
         return JSONResponse(await run.collect())
     return StreamingResponse(
@@ -181,22 +183,23 @@ async def chat(repo_id: str, body: ChatBody, request: Request):
 @router.get("/{repo_id}/conversations")
 async def list_conversations(repo_id: str, request: Request):
     await rate_limit(request, "read", 300)
-    return await services(request).chat.list_conversations(repo_id)
+    return await services(request).chat.list_conversations(repo_id, user_id=current_user_id(request))
 
 
 @router.get("/{repo_id}/conversations/{conversation_id}")
 async def get_conversation(repo_id: str, conversation_id: str, request: Request):
     await rate_limit(request, "read", 300)
-    return await services(request).chat.get_conversation(repo_id, conversation_id)
+    return await services(request).chat.get_conversation(repo_id, conversation_id, user_id=current_user_id(request))
 
 
 @router.patch("/{repo_id}/conversations/{conversation_id}")
 async def rename_conversation(repo_id: str, conversation_id: str, body: RenameBody, request: Request):
     await rate_limit(request, "write", 30)
-    return await services(request).chat.rename_conversation(repo_id, conversation_id, body.title)
+    return await services(request).chat.rename_conversation(repo_id, conversation_id, body.title,
+                                                           user_id=current_user_id(request))
 
 
 @router.delete("/{repo_id}/conversations/{conversation_id}")
 async def delete_conversation(repo_id: str, conversation_id: str, request: Request):
     await rate_limit(request, "write", 30)
-    return await services(request).chat.delete_conversation(repo_id, conversation_id)
+    return await services(request).chat.delete_conversation(repo_id, conversation_id, user_id=current_user_id(request))

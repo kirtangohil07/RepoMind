@@ -12,6 +12,7 @@ from repomind_common.config import Settings, get_settings
 from repomind_common.errors import (
     Conflict, FileNotFound, NotFound, QueueUnavailable, RepositoryNotReady, RepositoryTooLarge, ValidationFailed)
 from repomind_common.github import fetch_repo_metadata, parse_github_url
+from repomind_common.services.access import ensure_not_shared
 from repomind_common.services.files import build_outline, build_tree, search_paths, slice_lines
 from repomind_common.services.validation import clean_path, clean_settings, jsonable, parse_uuid
 
@@ -120,18 +121,23 @@ class RepositoryService:
                 raise QueueUnavailable() from exc
         return job, created
 
-    async def _merge_settings(self, repo: dict, raw: object, *, ref: str | None = None) -> dict:
+    async def _merge_settings(self, repo: dict, raw: object, *, ref: str | None = None,
+                              user_id: str | None = None) -> dict:
         cleaned = clean_settings(raw)
         if ref:
             cleaned["ref"] = ref
         if not cleaned:
             return repo
-        merged = {**(repo.get("settings") or {}), **cleaned}
+        current = repo.get("settings") or {}
+        merged = {**current, **cleaned}
+        if any((current.get(k) or None) != (v or None) for k, v in cleaned.items()):
+            await ensure_not_shared(self.store, repo["id"], user_id, "change its branch or indexing settings")
         await self.store.update_repository(repo["id"], settings=merged)
         return {**repo, "settings": merged}
 
     # ------------------------------------------------------------------ create / list / get / delete
-    async def create(self, url: str, *, mode: str = "auto", force: bool = False, settings: dict | None = None) -> dict:
+    async def create(self, url: str, *, mode: str = "auto", force: bool = False, settings: dict | None = None,
+                     user_id: str | None = None) -> dict:
         if mode not in ("auto", "manual"):
             raise ValidationFailed("mode must be 'auto' or 'manual'.")
         parsed = parse_github_url(url)
@@ -148,7 +154,9 @@ class RepositoryService:
                                                size_kb=meta.size_kb, commit_sha=meta.commit_sha,
                                                default_branch=meta.default_branch)
             repo = {**repo, "commit_sha": meta.commit_sha}
-        repo = await self._merge_settings(repo, settings, ref=parsed.ref)
+        repo = await self._merge_settings(repo, settings, ref=parsed.ref, user_id=user_id)
+        if user_id:
+            await self.store.add_member(repo["id"], user_id)
 
         up_to_date = bool(repo["index_status"] == "ready" and meta.commit_sha
                           and repo.get("indexed_commit_sha") == meta.commit_sha)
@@ -163,15 +171,19 @@ class RepositoryService:
                 "update_available": bool(repo.get("indexed_commit_sha") and meta.commit_sha
                                          and repo["indexed_commit_sha"] != meta.commit_sha)}
 
-    async def list(self) -> list[dict]:
-        return [self.public(r) for r in await self.store.list_repositories()]
+    async def list(self, user_id: str | None = None) -> list[dict]:
+        return [self.public(r) for r in await self.store.list_repositories(user_id=user_id)]
 
     async def get(self, repo_id: str) -> dict:
         repo = await self._repo(repo_id)
         return {"repository": self.public(repo, await self.store.latest_job(repo["id"]), detail=True)}
 
-    async def delete(self, repo_id: str) -> None:
+    async def delete(self, repo_id: str, *, user_id: str | None = None) -> None:
         repo = await self._repo(repo_id)
+        if user_id and await self.store.has_other_members(repo["id"], user_id):
+            # Shared index: only remove it from this user's list, along with their own conversations.
+            await self.store.remove_member(repo["id"], user_id)
+            return
         job = await self.store.latest_job(repo["id"])
         if job and job["status"] in ACTIVE:
             raise Conflict("Indexing is still running. Cancel it first, then delete the repository.")
@@ -179,16 +191,18 @@ class RepositoryService:
         shutil.rmtree(self.workdir_root / repo["id"], ignore_errors=True)
 
     # ------------------------------------------------------------------ indexing control
-    async def start_index(self, repo_id: str, *, force: bool = False, settings: dict | None = None) -> dict:
+    async def start_index(self, repo_id: str, *, force: bool = False, settings: dict | None = None,
+                          user_id: str | None = None) -> dict:
         repo = await self._repo(repo_id)
-        repo = await self._merge_settings(repo, settings)
+        repo = await self._merge_settings(repo, settings, user_id=user_id)
         job, started = await self._start(repo, stage="index", force=force, mode="manual" if settings else "auto")
         return {"job": self.public_job(job), "already_running": not started}
 
-    async def scan(self, repo_id: str, settings: dict | None = None) -> dict:
+    async def scan(self, repo_id: str, settings: dict | None = None, *, user_id: str | None = None) -> dict:
         """Manual mode: download + analyze + preview what the filters/chunking would do. Does not index."""
         repo = await self._repo(repo_id)
-        repo = await self._merge_settings(repo, settings)
+        await ensure_not_shared(self.store, repo["id"], user_id, "re-run its manual setup")
+        repo = await self._merge_settings(repo, settings, user_id=user_id)
         job, started = await self._start(repo, stage="scan", force=False, mode="manual")
         return {"job": self.public_job(job), "already_running": not started}
 
@@ -204,8 +218,9 @@ class RepositoryService:
                              "project_types", "package_managers", "entry_points", "roles", "build_systems")},
                          "frameworks": repo.get("frameworks") or [], "languages": repo.get("languages") or {}})
 
-    async def cancel(self, repo_id: str) -> dict:
+    async def cancel(self, repo_id: str, *, user_id: str | None = None) -> dict:
         repo = await self._repo(repo_id)
+        await ensure_not_shared(self.store, repo["id"], user_id, "cancel its indexing")
         job = await self.store.request_cancel(repo["id"])
         if not job:
             raise Conflict("There is no running or queued indexing job to cancel.")

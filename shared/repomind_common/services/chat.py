@@ -178,7 +178,8 @@ class ChatService:
             logger.exception("could not persist partial message %s", msg_id)
 
     async def prepare(self, repo_id: str, message: str, *, conversation_id: str | None = None, file: str | None = None,
-                      selection: dict | None = None, regenerate_message_id: str | None = None) -> ChatRun:
+                      selection: dict | None = None, regenerate_message_id: str | None = None,
+                      user_id: str | None = None) -> ChatRun:
         rid = parse_uuid(repo_id, "repository")
         repo = await self.store.get_repository(rid)
         if not repo:
@@ -194,7 +195,7 @@ class ChatService:
 
         # --- conversation + the question
         if conversation_id:
-            conv = await self.store.get_conversation(rid, parse_uuid(conversation_id, "conversation"))
+            conv = await self.store.get_conversation(rid, parse_uuid(conversation_id, "conversation"), user_id)
             if not conv:
                 raise ConversationNotFound()
         else:
@@ -220,7 +221,7 @@ class ChatService:
             if len(question) > MAX_MESSAGE_CHARS:
                 raise ValidationFailed(f"Questions are limited to {MAX_MESSAGE_CHARS} characters.")
             if conv is None:
-                conv = await self.store.create_conversation(rid, _title(question))
+                conv = await self.store.create_conversation(rid, _title(question), user_id)
                 history_src = []
             else:
                 history_src = await self.store.list_messages(conv["id"], HISTORY_MESSAGES)
@@ -240,29 +241,29 @@ class ChatService:
         return await (await self.prepare(*args, **kwargs)).collect()
 
     # ---- conversations
-    async def list_conversations(self, repo_id: str) -> dict:
+    async def list_conversations(self, repo_id: str, *, user_id: str | None = None) -> dict:
         rid = await self._repo_id(repo_id)
-        return {"conversations": jsonable(await self.store.list_conversations(rid))}
+        return {"conversations": jsonable(await self.store.list_conversations(rid, user_id=user_id))}
 
-    async def get_conversation(self, repo_id: str, conv_id: str) -> dict:
+    async def get_conversation(self, repo_id: str, conv_id: str, *, user_id: str | None = None) -> dict:
         rid = await self._repo_id(repo_id)
-        conv = await self.store.get_conversation(rid, parse_uuid(conv_id, "conversation"))
+        conv = await self.store.get_conversation(rid, parse_uuid(conv_id, "conversation"), user_id)
         if not conv:
             raise ConversationNotFound()
         return jsonable({"conversation": conv, "messages": await self.store.list_messages(conv["id"], 500)})
 
-    async def rename_conversation(self, repo_id: str, conv_id: str, title: str) -> dict:
+    async def rename_conversation(self, repo_id: str, conv_id: str, title: str, *, user_id: str | None = None) -> dict:
         rid = await self._repo_id(repo_id)
         title = " ".join((title or "").split())[:120]
         if not title:
             raise ValidationFailed("A title is required.")
-        if not await self.store.rename_conversation(rid, parse_uuid(conv_id, "conversation"), title):
+        if not await self.store.rename_conversation(rid, parse_uuid(conv_id, "conversation"), title, user_id):
             raise ConversationNotFound()
         return {"ok": True, "title": title}
 
-    async def delete_conversation(self, repo_id: str, conv_id: str) -> dict:
+    async def delete_conversation(self, repo_id: str, conv_id: str, *, user_id: str | None = None) -> dict:
         rid = await self._repo_id(repo_id)
-        if not await self.store.delete_conversation(rid, parse_uuid(conv_id, "conversation")):
+        if not await self.store.delete_conversation(rid, parse_uuid(conv_id, "conversation"), user_id):
             raise ConversationNotFound()
         return {"ok": True}
 

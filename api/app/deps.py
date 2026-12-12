@@ -15,6 +15,7 @@ from repomind_common.ai.retriever import HybridRetriever
 from repomind_common.config import get_settings
 from repomind_common.errors import RepoMindError
 from repomind_common.queue import JobQueue, JobType
+from repomind_common.services.access import ensure_access
 from repomind_common.services.chat import ChatService
 from repomind_common.services.config_info import describe_config
 from repomind_common.services.ratelimit import RateLimiter, client_ip
@@ -68,6 +69,19 @@ def build_services(queue: JobQueue, redis_client) -> Services:
 
 def services(request: Request) -> Services:
     return request.app.state.services
+
+
+def current_user_id(request: Request) -> str | None:
+    """The signed-in user's id (set by AuthGate), or None when sign-in is disabled."""
+    user = getattr(request.state, "user", None)
+    return user["uid"] if user else None
+
+
+async def require_repo_access(request: Request) -> None:
+    """Router-level guard: every route with a ``{repo_id}`` in its path is checked in one place."""
+    repo_id = request.path_params.get("repo_id")
+    if repo_id is not None:
+        await ensure_access(services(request).store, repo_id, current_user_id(request))
 
 
 async def rate_limit(request: Request, name: str, limit: int, window: int = 60) -> None:

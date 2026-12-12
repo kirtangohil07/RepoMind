@@ -20,6 +20,12 @@ Base URL: `http://localhost:8000`. All repository endpoints live under `/api/rep
 Repository `status`: `pending` · `queued` · `indexing` · `ready` · `stale` (index exists but a re-index was interrupted, or the embedding
 dimension changed) · `failed` · `cancelled`. Chat and search work in `ready` and `stale`.
 
+## Access when sign-in is enabled
+
+`POST /api/repositories` adds a repository to your list. Every route for a repository you have not added returns `404`.
+Conversations are visible only to their author. While others also use a repository, changing its branch or settings,
+manual setup, cancelling indexing and deleting reviews return `409`, and `DELETE` only removes it from your list.
+
 ## Repositories
 
 | Method & path | Purpose |
